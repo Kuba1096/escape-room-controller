@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>Escape Terminal v2.6</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            background-color: #030508;
+            color: #00ffcc;
+            font-family: 'Courier New', Courier, monospace;
+            margin: 0;
+            height: 100vh;
+            overflow: hidden;
+            display: grid;
+            grid-template-rows: 1fr 180px;
+            transition: background-color 1s ease;
+        }
+
+        /* --- STYLIZACJA EFEKTÓW ŚWIETLNYCH --- */
+        /* Powolne pulsowanie */
+        .light-pulse {
+            animation: bg-pulse 3s infinite ease-in-out;
+        }
+        @keyframes bg-pulse {
+            0% { filter: brightness(0.3); }
+            50% { filter: brightness(1.2); }
+            100% { filter: brightness(0.3); }
+        }
+
+        /* Agresywny stroboskop */
+        .light-strobe {
+            animation: bg-strobe 0.15s infinite steps(2);
+        }
+        @keyframes bg-strobe {
+            0% { filter: brightness(0.2); }
+            100% { filter: brightness(1.8); }
+        }
+
+        /* Czerwone miganie alarmowe (podstawowe) */
+        body.alarm-active {
+            animation: red-flash 0.8s infinite alternate;
+        }
+        @keyframes red-flash {
+            0% { background-color: #030508; color: #ff0055; }
+            100% { background-color: #2b000c; color: #ff3377; }
+        }
+
+        /* --- PODSTAWOWY INTERFEJS --- */
+        #display-pane {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 14vw;
+            font-weight: bold;
+            text-shadow: 0 0 25px currentColor;
+            position: relative;
+            z-index: 2;
+        }
+
+        #matrix-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            opacity: 0;
+            transition: opacity 0.5s;
+            pointer-events: none;
+        }
+        body.matrix-active #matrix-canvas { opacity: 0.35; }
+
+        body.glitch-active #display-pane { animation: glitch-anim 0.3s infinite; }
+        @keyframes glitch-anim {
+            0% { transform: translate(0) skew(0deg); }
+            20% { transform: translate(-5px, 5px) skew(-5deg); }
+            40% { transform: translate(5px, -3px) skew(3deg); }
+            60% { transform: translate(-3px, -2px) skew(-2deg); }
+            100% { transform: translate(0) skew(0deg); }
+        }
+
+        #terminal-pane {
+            background: rgba(8, 12, 20, 0.96);
+            border-top: 3px solid currentColor;
+            padding: 15px;
+            font-size: 1.3rem;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            position: relative;
+            z-index: 3;
+        }
+        .log-entry { animation: slideIn 0.25s ease-out; }
+        .log-time { color: #555; margin-right: 10px; }
+        .log-text { color: #fff; }
+
+        @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+
+    <canvas id="matrix-canvas"></canvas>
+
+    <div id="display-pane">
+        <span id="output">SYSTEM STANDBY</span>
+    </div>
+
+    <div id="terminal-pane" id="terminal">
+        <div class="log-entry"><span class="log-time">[SYSTEM]</span> <span class="log-text">Centralny rdzeń operacyjny gotowy. Oczekiwanie...</span></div>
+    </div>
+
+    <audio id="alarm-sound" loop src="https://assets.mixkit.co/active_storage/sfx/952/952-84.wav"></audio>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        const output = document.getElementById('output');
+        const terminal = document.getElementById('terminal-pane');
+        const alarmSound = document.getElementById('alarm-sound');
+
+        let localMode = 'IDLE';
+
+        function formatTime(seconds) {
+            const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+            const s = (seconds % 60).toString().padStart(2, '0');
+            return `${m}:${s}`;
+        }
+
+        socket.on('state-update', (state) => {
+            localMode = state.currentMode;
+            if (state.currentMode === 'TIMER') {
+                output.innerText = formatTime(state.timeRemaining);
+                if (state.isPaused) output.innerText += " [PAUSE]";
+            } else if (state.currentMode === 'CLOCK') {
+                const now = new Date();
+                output.innerText = now.toLocaleTimeString();
+            } else {
+                output.innerText = "STANDBY";
+            }
+            handleAlarmState(state.alarmActive);
+        });
+
+        socket.on('timer-tick', (data) => {
+            if (localMode === 'TIMER') {
+                output.innerText = formatTime(data.timeRemaining);
+            }
+        });
+
+        // INTELIGENTNE OŚWIETLENIE Z EFEKTAMI (PULSE/STROBE)
+        socket.on('change-color', (data) => {
+            document.body.style.backgroundColor = data.color;
+            
+            // Czyszczenie poprzednich efektów
+            document.body.classList.remove('light-pulse', 'light-strobe');
+
+            // Dodawanie nowych, jeśli zostały zdefiniowane
+            if (data.effect === 'pulse') {
+                document.body.classList.add('light-pulse');
+            } else if (data.effect === 'strobe') {
+                document.body.classList.add('light-strobe');
+            }
+        });
+
+        socket.on('new-log', (data) => {
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            entry.innerHTML = `<span class="log-time">[${data.timestamp}]</span><span class="log-text"> ${data.message}</span>`;
+            terminal.appendChild(entry);
+            terminal.scrollTop = terminal.scrollHeight;
+        });
+
+        socket.on('alarm-update', (active) => {
+            handleAlarmState(active);
+        });
+
+        function handleAlarmState(active) {
+            if (active) {
+                document.body.classList.add('alarm-active');
+                alarmSound.play().catch(() => console.log("Odblokuj audio"));
+            } else {
+                document.body.classList.remove('alarm-active');
+                alarmSound.pause();
+                alarmSound.currentTime = 0;
+            }
+        }
+
+        socket.on('play-effect', (effect) => {
+            document.body.classList.remove('glitch-active', 'matrix-active');
+            if (effect === 'glitch') {
+                document.body.classList.add('glitch-active');
+            } else if (effect === 'matrix') {
+                document.body.classList.add('matrix-active');
+                initMatrix();
+            }
+        });
+
+        socket.on('tts-speak', (text) => {
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'pl-PL';
+            utterance.rate = 0.85; 
+            utterance.pitch = 0.6; 
+            window.speechSynthesis.speak(utterance);
+        });
+
+        // MATRIX
+        const canvas = document.getElementById('matrix-canvas');
+        const ctx = canvas.getContext('2d');
+        let cols = 0, ypos = [];
+
+        function initMatrix() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            cols = Math.floor(canvas.width / 20) + 1;
+            ypos = Array(cols).fill(0);
+        }
+        window.addEventListener('resize', initMatrix);
+
+        function matrixStep() {
+            if (!document.body.classList.contains('matrix-active')) return;
+            ctx.fillStyle = 'rgba(3, 5, 8, 0.05)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#0f0';
+            ctx.font = '15pt monospace';
+
+            ypos.forEach((y, ind) => {
+                const text = String.fromCharCode(Math.random() * 128);
+                const x = ind * 20;
+                ctx.fillText(text, x, y);
+                if (y > 100 + Math.random() * 10000) ypos[ind] = 0;
+                else ypos[ind] = y + 20;
+            });
+        }
+        setInterval(matrixStep, 50);
+    </script>
+</body>
+</html>

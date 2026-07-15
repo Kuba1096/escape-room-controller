@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HQ Game Master v2.6</title>
+    <style>
+        body {
+            background-color: #0b0f19;
+            color: #e2e8f0;
+            font-family: 'Segoe UI', sans-serif;
+            margin: 0;
+            padding: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        h1 { 
+            text-align: center; 
+            color: #00ffcc; 
+            font-size: 1.3rem; 
+            text-transform: uppercase; 
+            border-bottom: 2px solid #00ffcc;
+            padding-bottom: 8px;
+            margin: 0;
+        }
+        .section {
+            background: #141b2d;
+            border: 1px solid #1f2a45;
+            border-radius: 10px;
+            padding: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        button {
+            font-family: inherit;
+            padding: 15px;
+            border-radius: 6px;
+            border: none;
+            font-size: 1rem;
+            cursor: pointer;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+        .btn-green { background: #00ffcc; color: #0b0f19; }
+        .btn-orange { background: #ffaa00; color: #0b0f19; }
+        .btn-red { background: #ff0055; color: #fff; }
+        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        
+        .status-box { text-align: center; font-family: monospace; }
+        .timer-val { font-size: 2.2rem; color: #00ffcc; font-weight: bold; }
+        
+        .next-event-box {
+            background: #0b0f19;
+            border-left: 4px solid #ffaa00;
+            padding: 10px;
+            border-radius: 4px;
+            font-size: 0.9rem;
+            text-align: left;
+        }
+
+        /* KONSOLA OPERATORA (UKRYTA PRZED GRACZAMI) */
+        #admin-console {
+            background: #080c14;
+            border: 1px solid #ffaa00;
+            border-radius: 6px;
+            height: 150px;
+            overflow-y: auto;
+            padding: 10px;
+            font-family: monospace;
+            font-size: 0.85rem;
+        }
+        .admin-log-entry {
+            color: #ffaa00;
+            margin-bottom: 5px;
+            border-bottom: 1px dashed #1f2a45;
+            padding-bottom: 3px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>🤖 GM OPERATOR v2.6</h1>
+
+    <div class="section status-box">
+        <div class="timer-val" id="time-display">00:00</div>
+        <div id="status-text" style="font-size: 0.9rem;">STATUS: GOTOWY</div>
+        
+        <div class="next-event-box" id="next-event-container" style="display: none;">
+            <strong>Kolejna akcja za: <span id="next-event-time" style="color: #ffaa00;">00:00</span></strong><br>
+            <span id="next-event-label" style="font-size: 0.8rem; color: #aaa;">-</span>
+        </div>
+    </div>
+
+    <div class="section">
+        <h3 style="margin: 0; font-size: 0.9rem; color: #ffaa00; text-transform: uppercase;">📟 KONSOLA REŻYSERA (Tylko dla Ciebie)</h3>
+        <div id="admin-console">
+            <div style="color: #666;">[SYSTEM] Oczekiwanie na start gry...</div>
+        </div>
+    </div>
+
+    <div class="section">
+        <button class="btn-green" onclick="start20MinGame()">🚀 URUCHOM GRĘ (20:00)</button>
+        <div class="row">
+            <button class="btn-orange" onclick="pauseGame()">PAUZA</button>
+            <button class="btn-red" onclick="resetGame()">RESET</button>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        const timeDisplay = document.getElementById('time-display');
+        const statusText = document.getElementById('status-text');
+        const nextBox = document.getElementById('next-event-container');
+        const nextTime = document.getElementById('next-event-time');
+        const nextLabel = document.getElementById('next-event-label');
+        const adminConsole = document.getElementById('admin-console');
+
+        function formatTime(seconds) {
+            const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+            const s = (seconds % 60).toString().padStart(2, '0');
+            return `${m}:${s}`;
+        }
+
+        function updateUI(state) {
+            if (state.currentMode === 'TIMER') {
+                timeDisplay.innerText = formatTime(state.timeRemaining);
+                statusText.innerText = state.isPaused ? "GRA WSTRZYMANA" : "GRA W TOKU...";
+                renderNextEvent(state.nextEvent);
+            } else {
+                timeDisplay.innerText = "20:00";
+                statusText.innerText = "STAN SYSTEMU: GOTOWY";
+                nextBox.style.display = 'none';
+            }
+        }
+
+        function renderNextEvent(nextEvent) {
+            if (nextEvent) {
+                nextBox.style.display = 'block';
+                nextTime.innerText = formatTime(nextEvent.secondsToNext);
+                nextLabel.innerText = `Zdarzenie: ${nextEvent.label}`;
+            } else {
+                nextBox.style.display = 'none';
+            }
+        }
+
+        socket.on('state-update', (state) => updateUI(state));
+        socket.on('timer-tick', (data) => {
+            timeDisplay.innerText = formatTime(data.timeRemaining);
+            renderNextEvent(data.nextEvent);
+        });
+
+        // Odbieranie logów przeznaczonych TYLKO DLA ADMINA
+        socket.on('admin-log', (data) => {
+            const entry = document.createElement('div');
+            entry.className = 'admin-log-entry';
+            entry.innerHTML = `<strong>[${data.timestamp}]</strong> ${data.message}`;
+            adminConsole.appendChild(entry);
+            adminConsole.scrollTop = adminConsole.scrollHeight;
+        });
+
+        function start20MinGame() { socket.emit('start-timer'); }
+        function pauseGame() { socket.emit('pause-timer'); }
+        function resetGame() { 
+            socket.emit('reset-timer'); 
+            adminConsole.innerHTML = '<div style="color: #666;">[SYSTEM] Reset zrobiony. Oczekiwanie...</div>';
+        }
+    </script>
+</body>
+</html>
